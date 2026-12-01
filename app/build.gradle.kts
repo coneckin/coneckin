@@ -118,7 +118,11 @@ val logicCoverageClasses = setOf(
     "coneckin/id/biz/id/PinCheck",
     "coneckin/id/biz/id/PinCheck\$Success",
     "coneckin/id/biz/id/PinCheck\$WrongPin",
-    "coneckin/id/biz/id/PinCheck\$Locked"
+    "coneckin/id/biz/id/PinCheck\$Locked",
+    "coneckin/id/biz/id/UpdatePolicyKt",
+    "coneckin/id/biz/id/ApkTrustCheck",
+    "coneckin/id/biz/id/ApkTrustCheck\$Trusted",
+    "coneckin/id/biz/id/ApkTrustCheck\$Rejected"
 )
 
 abstract class VerifyLogicCoverageTask : org.gradle.api.DefaultTask() {

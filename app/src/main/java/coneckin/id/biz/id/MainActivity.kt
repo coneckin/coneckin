@@ -51,11 +51,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,9 +71,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coneckin.id.biz.id.ui.theme.ConeckinTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -136,9 +143,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     var statusAction by remember { mutableStateOf(StatusAction.NONE) }
     var failedHost by remember { mutableStateOf<String?>(null) }
     var unknownHost by remember { mutableStateOf<String?>(null) }
-    var lockEnabled by remember { mutableStateOf(AppLock.isEnabled(context)) }
     var reportEnabled by remember { mutableStateOf(ReportSettings.isEnabled(context)) }
-    var settingsMessage by remember { mutableStateOf("") }
 
     var directory by remember { mutableStateOf(cache.portals()) }
     var remote by remember { mutableStateOf(cache.config()) }
@@ -155,9 +160,51 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
         updateAvailable -> "Tersedia versi baru ${r?.latestVersion.orEmpty()}."
         else -> null
     }
-    val openUpdate = {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(APK_URL)))
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var updateJob by remember { mutableStateOf<Job?>(null) }
+    var deviceSecure by remember { mutableStateOf(AppLock.isDeviceSecure(context)) }
+    val currentUpdateState by rememberUpdatedState(updateState)
+
+    fun startInAppUpdate() {
+        if (updateJob?.isActive == true) return
+        updateState = UpdateUiState.Downloading(0L, -1L)
+        updateJob = scope.launch {
+            val next = AppUpdater.downloadAndVerify(context) { downloaded, total ->
+                updateState = UpdateUiState.Downloading(downloaded, total)
+            }
+            updateState = next
+            if (next is UpdateUiState.ReadyToInstall) {
+                if (!AppUpdater.launchInstaller(context, next.apkFile)) {
+                    updateState = UpdateUiState.Failed("Tidak dapat membuka pemasang aplikasi Android.")
+                }
+            }
+        }
     }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                deviceSecure = AppLock.isDeviceSecure(context)
+                val state = currentUpdateState
+                if (state is UpdateUiState.NeedPermission &&
+                    AppUpdater.canInstallPackages(context) &&
+                    state.apkFile.exists()
+                ) {
+                    updateState = UpdateUiState.ReadyToInstall(state.apkFile)
+                    AppUpdater.launchInstaller(context, state.apkFile)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        AppUpdater.cleanupOldUpdates(context)
+    }
+
+    val openUpdate = { startInAppUpdate() }
 
     fun persist(newData: AppData) {
         store.save(newData)
@@ -171,7 +218,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     var pendingAuth by remember { mutableStateOf<PendingAuth?>(null) }
     var showPinSetup by remember { mutableStateOf(false) }
     var pinSetupDismissible by remember { mutableStateOf(false) }
-    var showForgotPinConfirm by remember { mutableStateOf(false) }
+    var showDeviceLockRequired by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -304,44 +351,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
             status = "Belum ada akun. Tambahkan akun dulu."
             return
         }
-        if (lockEnabled && AppLock.isDeviceSecure(context)) {
-            AppLock.authenticate(
-                context = context,
-                title = "Verifikasi untuk login WiFi",
-                onSuccess = { startLogin(data) },
-                onFailure = { status = it }
-            )
-        } else {
-            startLogin(data)
-        }
-    }
-
-    fun setLock(enable: Boolean) {
-        if (enable) {
-            if (!AppLock.isDeviceSecure(context)) {
-                settingsMessage = "Atur PIN, pola, atau sidik jari di pengaturan HP dulu."
-            } else {
-                AppLock.setEnabled(context, true)
-                lockEnabled = true
-                settingsMessage = ""
-            }
-        } else {
-            val disable = {
-                AppLock.setEnabled(context, false)
-                lockEnabled = false
-                settingsMessage = ""
-            }
-            if (AppLock.isDeviceSecure(context)) {
-                AppLock.authenticate(
-                    context = context,
-                    title = "Verifikasi untuk mematikan fitur ini",
-                    onSuccess = { disable() },
-                    onFailure = { settingsMessage = "Verifikasi gagal. Pengaturan tidak diubah." }
-                )
-            } else {
-                disable()
-            }
-        }
+        startLogin(data)
     }
 
     fun refreshRemote() {
@@ -412,7 +422,6 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                 importLauncher.launch(arrayOf("application/json", "*/*"))
             },
             onSettings = {
-                settingsMessage = ""
                 screen = Screen.SETTINGS
             }
         )
@@ -467,8 +476,6 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
         Screen.SETTINGS -> {
             BackHandler { screen = Screen.HOME }
             SettingsScreen(
-                lockEnabled = lockEnabled,
-                message = settingsMessage,
                 appVersion = appName,
                 latestVersion = r?.latestVersion,
                 updateAvailable = updateAvailable,
@@ -486,7 +493,6 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                         Reporter.flush(context)
                     }
                 },
-                onToggleLock = { setLock(it) },
                 hasPin = hasPin,
                 onSetupPin = {
                     if (hasPin) {
@@ -607,7 +613,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
         PinVerifyDialog(
             onSuccess = { handleAuthSuccess() },
             onDismiss = { pendingAuth = null },
-            onBiometric = if (AppLock.isDeviceSecure(context)) {
+            onBiometric = if (deviceSecure) {
                 {
                     AppLock.authenticate(
                         context = context,
@@ -620,7 +626,9 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                 }
             } else null,
             onForgotPin = {
-                if (AppLock.isDeviceSecure(context)) {
+                val secureNow = AppLock.isDeviceSecure(context)
+                deviceSecure = secureNow
+                if (secureNow) {
                     AppLock.authenticate(
                         context = context,
                         title = "Verifikasi untuk mengatur ulang PIN",
@@ -634,38 +642,38 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                         }
                     )
                 } else {
-                    pendingAuth = null
-                    showForgotPinConfirm = true
+                    showDeviceLockRequired = true
                 }
             }
         )
     }
 
-    // Konfirmasi reset data jika lupa PIN pada perangkat tanpa kunci layar
-    if (showForgotPinConfirm) {
+    // Rekomendasi mengaktifkan kunci layar HP sebelum mengatur ulang PIN
+    if (showDeviceLockRequired) {
         AlertDialog(
-            onDismissRequest = { showForgotPinConfirm = false },
-            title = { Text("Reset PIN dan hapus akun?") },
+            onDismissRequest = { showDeviceLockRequired = false },
+            title = { Text("Aktifkan kunci layar HP dulu") },
             text = {
                 Text(
-                    "HP ini tidak memiliki kunci layar. Demi melindungi password WiFi Anda, " +
-                            "mengatur ulang PIN akan menghapus semua akun tersimpan dari aplikasi."
+                    "HP ini belum memiliki kunci layar. Agar PIN bisa diatur ulang dengan aman " +
+                            "tanpa menghapus akun WiFi Anda, tambahkan PIN, pola, kata sandi, " +
+                            "atau sidik jari di pengaturan HP terlebih dahulu."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    persist(AppData())
-                    AppPin.clearPin(context)
-                    hasPin = false
-                    sessionVerified = false
-                    showForgotPinConfirm = false
-                    screen = Screen.HOME
-                    Toast.makeText(context, "Semua akun dan PIN telah dihapus", Toast.LENGTH_SHORT)
-                        .show()
-                }) { Text("Hapus & Reset", color = MaterialTheme.colorScheme.error) }
+                    showDeviceLockRequired = false
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                        }
+                    }
+                }) { Text("Buka Pengaturan") }
             },
             dismissButton = {
-                TextButton(onClick = { showForgotPinConfirm = false }) { Text("Batal") }
+                TextButton(onClick = { showDeviceLockRequired = false }) { Text("Tutup") }
             }
         )
     }
@@ -689,6 +697,130 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                 ).show()
             }
         )
+    }
+
+    // Dialog pembaruan aplikasi langsung di dalam aplikasi (in-app update)
+    if (updateState !is UpdateUiState.Idle) {
+        InAppUpdateDialog(
+            state = updateState,
+            onCancelDownload = {
+                updateJob?.cancel()
+                updateJob = null
+                AppUpdater.cleanupOldUpdates(context)
+                updateState = UpdateUiState.Idle
+            },
+            onOpenPermissionSettings = {
+                AppUpdater.openInstallPermissionSettings(context)
+            },
+            onInstall = { apkFile ->
+                if (!AppUpdater.canInstallPackages(context)) {
+                    updateState = UpdateUiState.NeedPermission(apkFile)
+                } else if (!apkFile.exists()) {
+                    updateState = UpdateUiState.Failed("Berkas APK tidak ditemukan. Silakan unduh ulang.")
+                } else if (!AppUpdater.launchInstaller(context, apkFile)) {
+                    updateState = UpdateUiState.Failed("Tidak dapat membuka pemasang aplikasi Android.")
+                }
+            },
+            onRetry = { startInAppUpdate() },
+            onDismiss = {
+                AppUpdater.cleanupOldUpdates(context)
+                updateState = UpdateUiState.Idle
+            }
+        )
+    }
+}
+
+@Composable
+private fun InAppUpdateDialog(
+    state: UpdateUiState,
+    onCancelDownload: () -> Unit,
+    onOpenPermissionSettings: () -> Unit,
+    onInstall: (java.io.File) -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    when (state) {
+        UpdateUiState.Idle -> Unit
+
+        is UpdateUiState.Downloading -> {
+            val fraction = downloadFraction(state.downloadedBytes, state.totalBytes)
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Mengunduh pembaruan") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (fraction != null) {
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Text(
+                            formatDownloadProgress(state.downloadedBytes, state.totalBytes),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = onCancelDownload) { Text("Batal") }
+                }
+            )
+        }
+
+        is UpdateUiState.NeedPermission -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Izinkan pemasangan aplikasi") },
+                text = {
+                    Text(
+                        "Android memerlukan izin satu kali untuk memasang pembaruan dari Coneckin. " +
+                                "Aktifkan \"Izinkan dari sumber ini\" di pengaturan, lalu kembali ke aplikasi."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = onOpenPermissionSettings) { Text("Buka Pengaturan") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text("Batal") }
+                }
+            )
+        }
+
+        is UpdateUiState.ReadyToInstall -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Pembaruan siap dipasang") },
+                text = {
+                    Text(
+                        "Berkas pembaruan sudah selesai diunduh dan tanda tangannya terverifikasi. " +
+                                "Ketuk Pasang Sekarang, lalu konfirmasi Update pada dialog sistem Android."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { onInstall(state.apkFile) }) { Text("Pasang Sekarang") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text("Tutup") }
+                }
+            )
+        }
+
+        is UpdateUiState.Failed -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text("Pembaruan gagal") },
+                text = { Text(state.message) },
+                confirmButton = {
+                    TextButton(onClick = onRetry) { Text("Coba Lagi") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismiss) { Text("Tutup") }
+                }
+            )
+        }
     }
 }
 
@@ -989,15 +1121,12 @@ fun SettingsScreen(
     reportEnabled: Boolean,
     onToggleReport: (Boolean) -> Unit,
     onTestReport: () -> Unit,
-    lockEnabled: Boolean,
     hasPin: Boolean,
-    message: String,
     appVersion: String,
     latestVersion: String?,
     updateAvailable: Boolean,
     refreshing: Boolean,
     refreshNote: String,
-    onToggleLock: (Boolean) -> Unit,
     onSetupPin: () -> Unit,
     onRefresh: () -> Unit,
     onUpdate: () -> Unit,
@@ -1040,30 +1169,6 @@ fun SettingsScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "Kunci sebelum login",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            "Minta sidik jari atau kunci layar HP sebelum masuk WiFi.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(checked = lockEnabled, onCheckedChange = onToggleLock)
-                }
-            }
-
-            OutlinedCard(
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
                             "PIN keamanan",
                             style = MaterialTheme.typography.titleMedium
                         )
@@ -1077,14 +1182,6 @@ fun SettingsScreen(
                         Text(if (hasPin) "Ubah PIN" else "Buat PIN")
                     }
                 }
-            }
-
-            if (message.isNotEmpty()) {
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error
-                )
             }
 
             OutlinedCard(
@@ -1529,6 +1626,7 @@ fun PinSetupDialog(
                         if (digits.length <= 6) { pin = digits; error = "" }
                     },
                     label = { Text("PIN (4–6 digit)") },
+                    isError = error.isNotEmpty(),
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -1542,6 +1640,7 @@ fun PinSetupDialog(
                         if (digits.length <= 6) { confirmPin = digits; error = "" }
                     },
                     label = { Text("Konfirmasi PIN") },
+                    isError = error.isNotEmpty(),
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -1556,7 +1655,9 @@ fun PinSetupDialog(
         confirmButton = {
             TextButton(onClick = {
                 when {
+                    pin.isEmpty() -> error = "PIN tidak boleh kosong"
                     pin.length < 4 -> error = "PIN minimal 4 digit"
+                    confirmPin.isEmpty() -> error = "Konfirmasi PIN tidak boleh kosong"
                     pin != confirmPin -> error = "PIN tidak cocok"
                     else -> onDone(pin)
                 }
@@ -1580,7 +1681,7 @@ fun PinVerifyDialog(
     val context = LocalContext.current
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    var lockSeconds by remember { mutableStateOf(AppPin.remainingLockSeconds(context)) }
+    var lockSeconds by remember { mutableIntStateOf(AppPin.remainingLockSeconds(context)) }
     val fieldShape = RoundedCornerShape(14.dp)
 
     LaunchedEffect(lockSeconds) {
@@ -1605,6 +1706,7 @@ fun PinVerifyDialog(
                     },
                     label = { Text("PIN") },
                     enabled = lockSeconds == 0,
+                    isError = error.isNotEmpty() || lockSeconds > 0,
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -1633,16 +1735,20 @@ fun PinVerifyDialog(
             TextButton(
                 enabled = lockSeconds == 0,
                 onClick = {
-                    when (val result = AppPin.verifyPin(context, pin)) {
-                        PinCheck.Success -> onSuccess()
-                        PinCheck.WrongPin -> {
-                            error = "PIN salah"
-                            pin = ""
-                        }
-                        is PinCheck.Locked -> {
-                            lockSeconds = result.remainingSeconds
-                            pin = ""
-                            error = ""
+                    when {
+                        pin.isEmpty() -> error = "PIN tidak boleh kosong"
+                        pin.length < 4 -> error = "PIN minimal 4 digit"
+                        else -> when (val result = AppPin.verifyPin(context, pin)) {
+                            PinCheck.Success -> onSuccess()
+                            PinCheck.WrongPin -> {
+                                error = "PIN salah"
+                                pin = ""
+                            }
+                            is PinCheck.Locked -> {
+                                lockSeconds = result.remainingSeconds
+                                pin = ""
+                                error = ""
+                            }
                         }
                     }
                 }

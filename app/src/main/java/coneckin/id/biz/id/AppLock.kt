@@ -8,17 +8,6 @@ import android.os.Build
 import android.os.CancellationSignal
 
 object AppLock {
-    private const val PREFS = "coneckin_settings"
-    private const val KEY = "require_auth"
-
-    fun isEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
-
-    fun setEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY, enabled).apply()
-    }
-
     /** True jika HP punya PIN, pola, password, atau sidik jari. */
     fun isDeviceSecure(context: Context): Boolean {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
@@ -45,20 +34,24 @@ object AppLock {
             builder.setDeviceCredentialAllowed(true)
         }
 
-        builder.build().authenticate(
-            CancellationSignal(),
-            context.mainExecutor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(
-                    result: BiometricPrompt.AuthenticationResult?
-                ) {
-                    onSuccess()
-                }
+        try {
+            builder.build().authenticate(
+                CancellationSignal(),
+                context.mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        result: BiometricPrompt.AuthenticationResult?
+                    ) {
+                        onSuccess()
+                    }
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                    onFailure("Verifikasi dibatalkan atau gagal.")
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        onFailure("Verifikasi dibatalkan atau gagal.")
+                    }
                 }
-            }
-        )
+            )
+        } catch (e: Exception) {
+            onFailure("Verifikasi perangkat tidak tersedia saat ini.")
+        }
     }
 }

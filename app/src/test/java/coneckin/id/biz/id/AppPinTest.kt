@@ -118,4 +118,17 @@ class AppPinTest {
         assertEquals(0, manager.remainingLockSeconds())
         assertEquals(PinCheck.WrongPin, manager.verifyPin("1234"))
     }
+
+    @Test
+    fun verifyPin_emptyPinReturnsWrongPinWithoutCrashOrLockout() {
+        val store = FakePinStore()
+        val manager = PinManager(store)
+        manager.setPin("1234")
+
+        repeat(6) {
+            assertEquals(PinCheck.WrongPin, manager.verifyPin(""))
+        }
+        assertEquals(0, manager.remainingLockSeconds())
+        assertEquals(PinCheck.Success, manager.verifyPin("1234"))
+    }
 }

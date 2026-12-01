@@ -26,6 +26,7 @@ class PinManager(
     fun hasPin(): Boolean = !storage.getString(KEY_PIN_HASH).isNullOrEmpty()
 
     fun setPin(pin: String) {
+        require(pin.isNotEmpty()) { "PIN tidak boleh kosong" }
         val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
         val derived = pbkdf2(pin, salt, ITERATIONS)
         val encoded = buildString {
@@ -58,7 +59,7 @@ class PinManager(
         if (lockedFor > 0) return PinCheck.Locked(lockedFor)
 
         val stored = storage.getString(KEY_PIN_HASH)
-        if (stored.isNullOrEmpty()) return PinCheck.WrongPin
+        if (stored.isNullOrEmpty() || pin.isEmpty()) return PinCheck.WrongPin
         val matched = if (stored.startsWith("$PREFIX:")) {
             verifyPbkdf2(pin, stored)
         } else {
