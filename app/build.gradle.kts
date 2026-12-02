@@ -136,7 +136,17 @@ val logicCoverageClasses = setOf(
     "coneckin/id/biz/id/BackupDecryptResult",
     "coneckin/id/biz/id/BackupDecryptResult\$Success",
     "coneckin/id/biz/id/BackupDecryptResult\$WrongPassphrase",
-    "coneckin/id/biz/id/BackupDecryptResult\$InvalidFormat"
+    "coneckin/id/biz/id/BackupDecryptResult\$InvalidFormat",
+    "coneckin/id/biz/id/PortalNotifyPolicyKt",
+    "coneckin/id/biz/id/PortalAlertContent",
+    "coneckin/id/biz/id/PortalNotifyDecision",
+    "coneckin/id/biz/id/PortalNotifyDecision\$Show",
+    "coneckin/id/biz/id/PortalNotifyDecision\$SkipDisabled",
+    "coneckin/id/biz/id/PortalNotifyDecision\$SkipNoAccounts",
+    "coneckin/id/biz/id/PortalNotifyDecision\$SkipCooldown",
+    "coneckin/id/biz/id/PortalNotifyDecision\$SkipAlreadyOnline",
+    "coneckin/id/biz/id/PortalNotifyDecision\$SkipUnregisteredPortal",
+    "coneckin/id/biz/id/PortalMonitorStateStore"
 )
 
 abstract class VerifyLogicCoverageTask : org.gradle.api.DefaultTask() {
