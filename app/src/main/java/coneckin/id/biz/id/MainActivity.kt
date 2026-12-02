@@ -1,6 +1,8 @@
 package coneckin.id.biz.id
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -144,6 +146,33 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     var failedHost by remember { mutableStateOf<String?>(null) }
     var unknownHost by remember { mutableStateOf<String?>(null) }
     var reportEnabled by remember { mutableStateOf(ReportSettings.isEnabled(context)) }
+    var portalNotifyEnabled by remember {
+        mutableStateOf(
+            PortalMonitor.isEnabled(context) && PortalMonitor.hasNotificationPermission(context)
+        )
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            PortalMonitor.setEnabled(context, true)
+            portalNotifyEnabled = true
+            Toast.makeText(
+                context,
+                "Deteksi portal otomatis diaktifkan.",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            PortalMonitor.setEnabled(context, false)
+            portalNotifyEnabled = false
+            Toast.makeText(
+                context,
+                "Izin notifikasi diperlukan untuk deteksi portal otomatis.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     var directory by remember { mutableStateOf(cache.portals()) }
     var remote by remember { mutableStateOf(cache.config()) }
@@ -186,6 +215,9 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 deviceSecure = AppLock.isDeviceSecure(context)
+                portalNotifyEnabled = PortalMonitor.isEnabled(context) &&
+                    PortalMonitor.hasNotificationPermission(context)
+                PortalMonitor.syncRegistration(context)
                 val state = currentUpdateState
                 if (state is UpdateUiState.NeedPermission &&
                     AppUpdater.canInstallPackages(context) &&
@@ -202,6 +234,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
 
     LaunchedEffect(Unit) {
         AppUpdater.cleanupOldUpdates(context)
+        PortalMonitor.syncRegistration(context)
     }
 
     val openUpdate = { startInAppUpdate() }
@@ -350,7 +383,10 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
             }
             status = result.toText()
             statusTone = when (result) {
-                is LoginResult.Success, LoginResult.AlreadyOnline -> StatusTone.SUCCESS
+                is LoginResult.Success, LoginResult.AlreadyOnline -> {
+                    PortalMonitor.onConnected(context)
+                    StatusTone.SUCCESS
+                }
                 is LoginResult.UnknownPortal, is LoginResult.Failed, LoginResult.NoWifi ->
                     StatusTone.ERROR
             }
@@ -424,6 +460,8 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     LaunchedEffect(autoLogin) {
         if (autoLogin) {
             onAutoLoginHandled()
+            screen = Screen.HOME
+            PortalMonitor.dismissNotification(context)
             requestLogin()
         }
     }
@@ -519,6 +557,37 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                 updateAvailable = updateAvailable,
                 refreshing = refreshing,
                 refreshNote = refreshNote,
+                portalNotifyEnabled = portalNotifyEnabled,
+                onTogglePortalNotify = { enable ->
+                    if (enable) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !PortalMonitor.hasNotificationPermission(context)
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            PortalMonitor.setEnabled(context, true)
+                            portalNotifyEnabled = true
+                        }
+                    } else {
+                        PortalMonitor.setEnabled(context, false)
+                        portalNotifyEnabled = false
+                    }
+                },
+                onTestPortalNotify = {
+                    if (data.accounts.isEmpty()) {
+                        Toast.makeText(
+                            context,
+                            "Tambahkan akun dulu untuk menguji notifikasi.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else if (!PortalMonitor.showTestNotification(context, data)) {
+                        Toast.makeText(
+                            context,
+                            "Izin notifikasi belum aktif.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
                 reportEnabled = reportEnabled,
                 onToggleReport = { enable ->
                     ReportSettings.setEnabled(context, enable)
@@ -1191,6 +1260,9 @@ private fun AccountItem(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    portalNotifyEnabled: Boolean,
+    onTogglePortalNotify: (Boolean) -> Unit,
+    onTestPortalNotify: () -> Unit,
     reportEnabled: Boolean,
     onToggleReport: (Boolean) -> Unit,
     onTestReport: () -> Unit,
@@ -1253,6 +1325,37 @@ fun SettingsScreen(
                     }
                     TextButton(onClick = onSetupPin) {
                         Text(if (hasPin) "Ubah PIN" else "Buat PIN")
+                    }
+                }
+            }
+
+            OutlinedCard(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Notifikasi portal otomatis",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                "Tampilkan notifikasi login cepat saat terhubung ke WiFi kampus yang butuh login.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = portalNotifyEnabled,
+                            onCheckedChange = onTogglePortalNotify
+                        )
+                    }
+                    if (portalNotifyEnabled) {
+                        TextButton(onClick = onTestPortalNotify) {
+                            Text("Uji notifikasi")
+                        }
                     }
                 }
             }
