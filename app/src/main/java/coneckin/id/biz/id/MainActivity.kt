@@ -213,6 +213,9 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
 
     // ── Export / Import ──────────────────────────────────────────────
     var pendingImport by remember { mutableStateOf<AppData?>(null) }
+    var showExportPassphrase by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var pendingEncryptedBackup by remember { mutableStateOf<String?>(null) }
     var hasPin by remember { mutableStateOf(AppPin.hasPin(context)) }
     var sessionVerified by rememberSaveable { mutableStateOf(false) }
     var pendingAuth by remember { mutableStateOf<PendingAuth?>(null) }
@@ -223,20 +226,29 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) {
-            try {
-                val json = AppDataJson.toJson(data)
-                context.contentResolver.openOutputStream(uri)?.use {
-                    it.write(json.toByteArray(Charsets.UTF_8))
+        val passphrase = pendingExportPassphrase
+        pendingExportPassphrase = null
+        if (uri != null && passphrase != null) {
+            val snapshot = data
+            scope.launch {
+                try {
+                    val encryptedJson = withContext(Dispatchers.Default) {
+                        BackupCrypto.encrypt(snapshot, passphrase)
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(encryptedJson.toByteArray(Charsets.UTF_8))
+                        } ?: throw IllegalStateException("Tidak bisa menulis file")
+                    }
+                    Toast.makeText(
+                        context,
+                        "${snapshot.accounts.size} akun berhasil diekspor (terenkripsi)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Gagal menyimpan file cadangan.", Toast.LENGTH_SHORT)
+                        .show()
                 }
-                Toast.makeText(
-                    context,
-                    "${data.accounts.size} akun berhasil diekspor",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal menyimpan file cadangan.", Toast.LENGTH_SHORT)
-                    .show()
             }
         }
     }
@@ -245,20 +257,47 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val json = context.contentResolver.openInputStream(uri)?.use {
-                    it.readBytes().toString(Charsets.UTF_8)
-                } ?: throw Exception("Tidak bisa membaca file")
-                val imported = AppDataJson.parse(json)
-                if (imported.accounts.isEmpty()) {
-                    Toast.makeText(context, "File tidak mengandung akun", Toast.LENGTH_SHORT)
-                        .show()
-                } else {
-                    pendingImport = imported
+            scope.launch {
+                try {
+                    val raw = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val bytes = input.readBytes()
+                            if (bytes.size > BackupCrypto.MAX_BACKUP_BYTES) {
+                                throw IllegalArgumentException("Ukuran file melebihi batas")
+                            }
+                            bytes.toString(Charsets.UTF_8)
+                        } ?: throw IllegalStateException("Tidak bisa membaca file")
+                    }
+                    when (val inspected = BackupCrypto.inspect(raw)) {
+                        BackupInspectResult.Encrypted -> {
+                            pendingEncryptedBackup = raw
+                        }
+                        is BackupInspectResult.Plaintext -> {
+                            if (inspected.data.accounts.isEmpty()) {
+                                Toast.makeText(
+                                    context,
+                                    "File tidak mengandung akun",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                pendingImport = inspected.data
+                            }
+                        }
+                        BackupInspectResult.Invalid -> {
+                            Toast.makeText(
+                                context,
+                                "File cadangan tidak valid atau rusak.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        context,
+                        "File cadangan tidak valid atau rusak.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
-            } catch (e: Exception) {
-                Toast.makeText(context, "File cadangan tidak valid atau rusak.", Toast.LENGTH_SHORT)
-                    .show()
             }
         }
     }
@@ -276,8 +315,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
             }
 
             PendingAuth.Export -> {
-                val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                exportLauncher.launch("coneckin_backup_$dateStr.json")
+                showExportPassphrase = true
             }
 
             PendingAuth.ChangePin -> {
@@ -557,6 +595,41 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { unknownHost = null }) { Text("Batal") }
+            }
+        )
+    }
+
+    // Dialog kata sandi enkripsi saat ekspor cadangan
+    if (showExportPassphrase) {
+        BackupExportPassphraseDialog(
+            onDismiss = { showExportPassphrase = false },
+            onConfirm = { passphrase ->
+                showExportPassphrase = false
+                pendingExportPassphrase = passphrase
+                val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                exportLauncher.launch("coneckin_backup_$dateStr.json")
+            }
+        )
+    }
+
+    // Dialog dekripsi saat mengimpor file cadangan terenkripsi
+    pendingEncryptedBackup?.let { encryptedRaw ->
+        BackupImportPassphraseDialog(
+            encryptedRaw = encryptedRaw,
+            onDismiss = { pendingEncryptedBackup = null },
+            onDecrypted = { imported ->
+                pendingEncryptedBackup = null
+                if (imported.accounts.isEmpty()) {
+                    Toast.makeText(context, "File tidak mengandung akun", Toast.LENGTH_SHORT)
+                        .show()
+                } else {
+                    pendingImport = imported
+                }
+            },
+            onInvalidFile = {
+                pendingEncryptedBackup = null
+                Toast.makeText(context, "File cadangan tidak valid atau rusak.", Toast.LENGTH_SHORT)
+                    .show()
             }
         )
     }
@@ -1266,7 +1339,7 @@ fun SettingsScreen(
                 Column(Modifier.padding(16.dp)) {
                     Text("Pindah perangkat", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Simpan akun ke file cadangan untuk dipakai di HP lain. Jaga file ini karena berisi password.",
+                        "Simpan akun ke file cadangan terenkripsi (AES-256 GCM) untuk dipakai di HP lain.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1760,6 +1833,168 @@ fun PinVerifyDialog(
     )
 }
 
+
+@Composable
+private fun BackupExportPassphraseDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+    var showConfirm by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val fieldShape = RoundedCornerShape(14.dp)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Kata sandi cadangan") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "File cadangan akan dienkripsi dengan AES-256 GCM. " +
+                            "Ingat kata sandi ini untuk memulihkan akun di perangkat lain."
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it; error = "" },
+                    label = { Text("Kata sandi (min. ${BackupCrypto.MIN_PASSPHRASE_LENGTH} karakter)") },
+                    isError = error.isNotEmpty(),
+                    singleLine = true,
+                    visualTransformation = if (showPassphrase) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        PasswordToggleButton(showPassphrase) { showPassphrase = !showPassphrase }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = fieldShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it; error = "" },
+                    label = { Text("Konfirmasi kata sandi") },
+                    isError = error.isNotEmpty(),
+                    singleLine = true,
+                    visualTransformation = if (showConfirm) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        PasswordToggleButton(showConfirm) { showConfirm = !showConfirm }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = fieldShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (error.isNotEmpty()) {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when (BackupCrypto.checkPassphrase(passphrase, confirm)) {
+                    BackupPassphraseCheck.Empty -> error = "Kata sandi tidak boleh kosong"
+                    BackupPassphraseCheck.TooShort ->
+                        error = "Kata sandi minimal ${BackupCrypto.MIN_PASSPHRASE_LENGTH} karakter"
+                    BackupPassphraseCheck.Mismatch -> error = "Kata sandi tidak cocok"
+                    BackupPassphraseCheck.Valid -> onConfirm(passphrase)
+                }
+            }) { Text("Lanjut") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        }
+    )
+}
+
+@Composable
+private fun BackupImportPassphraseDialog(
+    encryptedRaw: String,
+    onDismiss: () -> Unit,
+    onDecrypted: (AppData) -> Unit,
+    onInvalidFile: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var passphrase by remember { mutableStateOf("") }
+    var showPassphrase by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var decrypting by remember { mutableStateOf(false) }
+    val fieldShape = RoundedCornerShape(14.dp)
+
+    AlertDialog(
+        onDismissRequest = { if (!decrypting) onDismiss() },
+        title = { Text("Buka file cadangan") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "File cadangan ini terenkripsi. Masukkan kata sandi yang digunakan saat mengekspor."
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it; error = "" },
+                    label = { Text("Kata sandi cadangan") },
+                    enabled = !decrypting,
+                    isError = error.isNotEmpty(),
+                    singleLine = true,
+                    visualTransformation = if (showPassphrase) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        PasswordToggleButton(showPassphrase) { showPassphrase = !showPassphrase }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = fieldShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (decrypting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (error.isNotEmpty()) {
+                    Text(error, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !decrypting,
+                onClick = {
+                    if (passphrase.isEmpty()) {
+                        error = "Kata sandi tidak boleh kosong"
+                        return@TextButton
+                    }
+                    val input = passphrase
+                    decrypting = true
+                    error = ""
+                    scope.launch {
+                        val result = withContext(Dispatchers.Default) {
+                            BackupCrypto.decrypt(encryptedRaw, input)
+                        }
+                        when (result) {
+                            is BackupDecryptResult.Success -> onDecrypted(result.data)
+                            BackupDecryptResult.WrongPassphrase -> {
+                                decrypting = false
+                                passphrase = ""
+                                error = "Kata sandi cadangan salah."
+                            }
+                            BackupDecryptResult.InvalidFormat -> onInvalidFile()
+                        }
+                    }
+                }
+            ) { Text("Buka") }
+        },
+        dismissButton = {
+            TextButton(enabled = !decrypting, onClick = onDismiss) { Text("Batal") }
+        }
+    )
+}
 
 @Composable
 private fun PasswordToggleButton(visible: Boolean, onToggle: () -> Unit) {

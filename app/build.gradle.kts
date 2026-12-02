@@ -122,7 +122,21 @@ val logicCoverageClasses = setOf(
     "coneckin/id/biz/id/UpdatePolicyKt",
     "coneckin/id/biz/id/ApkTrustCheck",
     "coneckin/id/biz/id/ApkTrustCheck\$Trusted",
-    "coneckin/id/biz/id/ApkTrustCheck\$Rejected"
+    "coneckin/id/biz/id/ApkTrustCheck\$Rejected",
+    "coneckin/id/biz/id/BackupCrypto",
+    "coneckin/id/biz/id/BackupPassphraseCheck",
+    "coneckin/id/biz/id/BackupPassphraseCheck\$Valid",
+    "coneckin/id/biz/id/BackupPassphraseCheck\$Empty",
+    "coneckin/id/biz/id/BackupPassphraseCheck\$TooShort",
+    "coneckin/id/biz/id/BackupPassphraseCheck\$Mismatch",
+    "coneckin/id/biz/id/BackupInspectResult",
+    "coneckin/id/biz/id/BackupInspectResult\$Encrypted",
+    "coneckin/id/biz/id/BackupInspectResult\$Plaintext",
+    "coneckin/id/biz/id/BackupInspectResult\$Invalid",
+    "coneckin/id/biz/id/BackupDecryptResult",
+    "coneckin/id/biz/id/BackupDecryptResult\$Success",
+    "coneckin/id/biz/id/BackupDecryptResult\$WrongPassphrase",
+    "coneckin/id/biz/id/BackupDecryptResult\$InvalidFormat"
 )
 
 abstract class VerifyLogicCoverageTask : org.gradle.api.DefaultTask() {
