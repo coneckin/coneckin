@@ -198,6 +198,30 @@ function requireAdmin(getToken) {
   };
 }
 
+const DEFAULT_ADMIN_ORIGINS = ['https://coneckin.github.io'];
+const LOCALHOST_ORIGIN_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/;
+
+// Mengurai daftar origin admin dari variabel lingkungan (dipisahkan koma).
+function parseAllowedOrigins(raw) {
+  const set = new Set(DEFAULT_ADMIN_ORIGINS);
+  if (typeof raw === 'string') {
+    for (const part of raw.split(',')) {
+      const origin = part.trim().replace(/\/+$/, '');
+      if (/^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i.test(origin)) {
+        set.add(origin);
+      }
+    }
+  }
+  return set;
+}
+
+function isAllowedAdminOrigin(origin, allowedSet) {
+  if (typeof origin !== 'string') return false;
+  const clean = origin.trim().replace(/\/+$/, '');
+  if (clean.length === 0) return false;
+  return allowedSet.has(clean) || LOCALHOST_ORIGIN_RE.test(clean);
+}
+
 // Middleware CORS untuk endpoint baca publik (dikonsumsi landing page coneckin.github.io).
 function publicCors() {
   return (req, res, next) => {
@@ -209,11 +233,33 @@ function publicCors() {
   };
 }
 
+// Middleware CORS untuk Dashboard Web Admin (mendukung Authorization + metode CRUD penuh
+// hanya untuk origin terpercaya seperti https://coneckin.github.io dan localhost).
+function adminCors(getAllowedOrigins = () => '') {
+  return (req, res, next) => {
+    const origin = typeof req.headers?.origin === 'string' ? req.headers.origin.trim() : '';
+    const allowed = parseAllowedOrigins(
+      typeof getAllowedOrigins === 'function' ? getAllowedOrigins() : getAllowedOrigins
+    );
+    if (isAllowedAdminOrigin(origin, allowed)) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Vary', 'Origin');
+      res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.set('Access-Control-Max-Age', '600');
+      if (req.method === 'OPTIONS') return res.sendStatus(204);
+    }
+    next();
+  };
+}
+
 module.exports = {
   MAX_REPORTS, REPORT_TTL_SECONDS, REPORT_CODES,
   HOST_RE, VERSION_RE, MAKER_RE, OBJECT_ID_RE,
+  DEFAULT_ADMIN_ORIGINS,
   redact, normalizeHost, isValidObjectId,
   parseReport, parsePortalCreate, parsePortalUpdate,
   parseConfigUpdate, parseReportQuery, summarizeReports,
-  rateLimit, requireAdmin, publicCors
+  rateLimit, requireAdmin, publicCors,
+  parseAllowedOrigins, isAllowedAdminOrigin, adminCors
 };

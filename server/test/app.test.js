@@ -503,3 +503,44 @@ test('Penanganan database belum siap (503), penyimpanan penuh (503), dan error h
     503
   );
 });
+
+// ---------- CORS Dashboard Web Admin ----------
+test('CORS Dashboard Admin mengizinkan preflight & CRUD dari coneckin.github.io dan menolak origin asing', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const adminOrigin = 'https://coneckin.github.io';
+
+  // Preflight OPTIONS pada endpoint admin /reports
+  const preflightReports = await fetch(`${ctx.baseUrl}/reports`, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: adminOrigin,
+      'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Headers': 'Authorization, Content-Type'
+    }
+  });
+  assert.equal(preflightReports.status, 204);
+  assert.equal(preflightReports.headers.get('access-control-allow-origin'), adminOrigin);
+  assert.match(preflightReports.headers.get('access-control-allow-headers') || '', /Authorization/i);
+
+  // Permintaan admin POST /portals dari origin coneckin.github.io mengembalikan header CORS yang tepat
+  const created = await fetch(`${ctx.baseUrl}/portals`, {
+    method: 'POST',
+    headers: {
+      Origin: adminOrigin,
+      Authorization: `Bearer ${ADMIN_TOKEN}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ name: 'Kampus Uji', host: 'uji.campus.id', verified: false })
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.headers.get('access-control-allow-origin'), adminOrigin);
+
+  // Origin asing pada endpoint admin /reports tidak mendapat header Access-Control-Allow-Origin
+  const evil = await fetch(`${ctx.baseUrl}/reports`, {
+    headers: { Origin: 'https://evil.example', Authorization: `Bearer ${ADMIN_TOKEN}` }
+  });
+  assert.equal(evil.status, 200);
+  assert.equal(evil.headers.get('access-control-allow-origin'), null);
+});

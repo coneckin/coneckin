@@ -68,7 +68,8 @@ const app = createApp({
   getDb: () => db,
   getLatestRelease: latestRelease,
   downloadUrl: DOWNLOAD_URL,
-  getAdminToken: () => process.env.ADMIN_TOKEN || ''
+  getAdminToken: () => process.env.ADMIN_TOKEN || '',
+  getAdminOrigins: () => process.env.ADMIN_ORIGINS || ''
 });
 
 if (require.main === module) {

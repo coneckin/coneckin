@@ -7,7 +7,7 @@ const {
   redact, normalizeHost, isValidObjectId,
   parseReport, parsePortalCreate, parsePortalUpdate,
   parseConfigUpdate, parseReportQuery, summarizeReports,
-  rateLimit, requireAdmin, publicCors
+  rateLimit, requireAdmin, publicCors, adminCors
 } = require('./lib');
 
 // Menyiapkan indeks TTL 90 hari, indeks unik host, dan data awal coneckin_db.
@@ -37,6 +37,7 @@ function createApp({
   getLatestRelease,
   downloadUrl,
   getAdminToken = () => process.env.ADMIN_TOKEN || '',
+  getAdminOrigins = () => process.env.ADMIN_ORIGINS || '',
   createObjectId = (id) => ObjectId.createFromHexString(id),
   readLimiter = rateLimit({ windowMs: 60 * 1000, max: 120 }),
   writeLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }),
@@ -45,6 +46,7 @@ function createApp({
 }) {
   const app = express();
   const cors = publicCors();
+  const dashboardCors = adminCors(getAdminOrigins);
   const adminAuth = requireAdmin(getAdminToken);
 
   app.disable('x-powered-by');
@@ -55,13 +57,16 @@ function createApp({
   });
   app.use(express.json({ limit: '4kb' }));
 
-  // Preflight CORS untuk endpoint baca publik (kompatibel Express 5).
+  // CORS untuk Dashboard Web Admin (origin terpercaya) dan fallback baca publik.
   const PUBLIC_READ_PATHS = new Set(['/', '/health', '/portals', '/config']);
   app.use((req, res, next) => {
-    if (PUBLIC_READ_PATHS.has(req.path) && (req.method === 'GET' || req.method === 'OPTIONS')) {
-      return cors(req, res, next);
-    }
-    next();
+    dashboardCors(req, res, () => {
+      if (res.getHeader('Access-Control-Allow-Origin')) return next();
+      if (PUBLIC_READ_PATHS.has(req.path) && (req.method === 'GET' || req.method === 'OPTIONS')) {
+        return cors(req, res, next);
+      }
+      next();
+    });
   });
 
   // ---------- Endpoint Publik ----------

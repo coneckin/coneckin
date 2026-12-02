@@ -7,7 +7,8 @@ const {
   redact, normalizeHost, isValidObjectId,
   parseReport, parsePortalCreate, parsePortalUpdate,
   parseConfigUpdate, parseReportQuery, summarizeReports,
-  rateLimit, requireAdmin, publicCors
+  rateLimit, requireAdmin, publicCors,
+  parseAllowedOrigins, isAllowedAdminOrigin, adminCors
 } = require('../lib');
 
 const valid = () => ({
@@ -328,4 +329,49 @@ test('publicCors mengatur header CORS dan merespons preflight OPTIONS 204', () =
 
   mw({ method: 'OPTIONS' }, res, () => assert.fail('OPTIONS harus langsung 204'));
   assert.equal(statusSent, 204);
+});
+
+test('parseAllowedOrigins dan isAllowedAdminOrigin menyaring origin admin terpercaya', () => {
+  const allowed = parseAllowedOrigins('https://admin.coneckin.id/, invalid-url, https://panel.ulbi.ac.id');
+  assert.equal(isAllowedAdminOrigin('https://coneckin.github.io', allowed), true);
+  assert.equal(isAllowedAdminOrigin('https://admin.coneckin.id', allowed), true);
+  assert.equal(isAllowedAdminOrigin('https://panel.ulbi.ac.id', allowed), true);
+  assert.equal(isAllowedAdminOrigin('http://localhost:5500', allowed), true);
+  assert.equal(isAllowedAdminOrigin('http://127.0.0.1:8080', allowed), true);
+  assert.equal(isAllowedAdminOrigin('https://evil.example.com', allowed), false);
+  assert.equal(isAllowedAdminOrigin('', allowed), false);
+  assert.equal(isAllowedAdminOrigin(null, allowed), false);
+});
+
+test('adminCors mengizinkan origin terpercaya + preflight CRUD dan mengabaikan origin asing', () => {
+  const mw = adminCors(() => 'https://custom.coneckin.id');
+  const headers = {};
+  let statusSent = null;
+  let nextCalled = false;
+  const res = {
+    set(k, v) { headers[k] = v; return this; },
+    sendStatus(c) { statusSent = c; return this; }
+  };
+
+  mw({ method: 'POST', headers: { origin: 'https://coneckin.github.io' } }, res, () => { nextCalled = true; });
+  assert.equal(nextCalled, true);
+  assert.equal(headers['Access-Control-Allow-Origin'], 'https://coneckin.github.io');
+  assert.equal(headers['Vary'], 'Origin');
+  assert.match(headers['Access-Control-Allow-Methods'], /DELETE/);
+  assert.match(headers['Access-Control-Allow-Headers'], /Authorization/);
+
+  mw({ method: 'OPTIONS', headers: { origin: 'https://custom.coneckin.id' } }, res, () => {
+    assert.fail('OPTIONS dari origin admin harus langsung 204');
+  });
+  assert.equal(statusSent, 204);
+
+  const foreignHeaders = {};
+  let foreignNext = false;
+  const resForeign = {
+    set(k, v) { foreignHeaders[k] = v; return this; },
+    sendStatus() { assert.fail('Origin asing tidak boleh dijawab 204 oleh adminCors'); }
+  };
+  mw({ method: 'POST', headers: { origin: 'https://attacker.example' } }, resForeign, () => { foreignNext = true; });
+  assert.equal(foreignNext, true);
+  assert.equal(foreignHeaders['Access-Control-Allow-Origin'], undefined);
 });
