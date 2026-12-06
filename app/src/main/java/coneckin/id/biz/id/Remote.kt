@@ -8,9 +8,10 @@ import java.net.URL
 
 const val API_BASE = "https://panlink.alwaysdata.net"
 
-// Tautan unduh ditulis tetap di aplikasi, tidak diambil dari server.
+// Tautan unduh dan panduan ditulis tetap di aplikasi, tidak diambil dari server.
 const val APK_URL =
     "https://github.com/coneckin/coneckin/releases/latest/download/coneckin.apk"
+const val GUIDE_URL = "https://coneckin.github.io/#panduan-alamat"
 
 data class DirectoryPortal(val name: String, val host: String)
 
@@ -21,8 +22,8 @@ data class RemoteConfig(
     val message: String
 )
 
-// Cadangan jika HP belum pernah terhubung ke server dan cache masih kosong.
-val DEFAULT_DIRECTORY = listOf(DirectoryPortal("ULBI", "ypbpi.hotspot"))
+// Tidak ada portal bawaan agar kolom alamat login WiFi diisi sesuai jaringan pengguna.
+val DEFAULT_DIRECTORY: List<DirectoryPortal> = emptyList()
 
 fun parsePortals(text: String): List<DirectoryPortal> {
     val arr = JSONObject(text).getJSONArray("portals")

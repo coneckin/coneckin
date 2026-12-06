@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.net.toUri
 import coneckin.id.biz.id.ui.theme.ConeckinTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -174,7 +175,6 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
         }
     }
 
-    var directory by remember { mutableStateOf(cache.portals()) }
     var remote by remember { mutableStateOf(cache.config()) }
     var refreshing by remember { mutableStateOf(false) }
     var refreshNote by remember { mutableStateOf("") }
@@ -435,7 +435,6 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
             val portals = withContext(Dispatchers.IO) { Api.fetchPortals() }
             val config = withContext(Dispatchers.IO) { Api.fetchConfig() }
             if (portals != null) {
-                directory = portals
                 cache.savePortals(portals)
             }
             if (config != null) {
@@ -506,7 +505,6 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
             BackHandler { screen = Screen.HOME }
             AddAccountScreen(
                 existingData = data,
-                directory = directory,
                 onSave = { account, host ->
                     persist(data.withAccount(account, host))
                     if (!hasPin) {
@@ -1485,11 +1483,11 @@ fun SettingsScreen(
             text = {
                 Column {
                     Text(
-                        "host: ypbpi.hotspot\n" +
+                        "host: portal.kampus.ac.id\n" +
                                 "code: NO_USER_FIELD\n" +
                                 "androidSdk: 34\n" +
-                                "appVersion: 1.0.12\n" +
-                                "appCode: 12\n" +
+                                "appVersion: 1.0.25\n" +
+                                "appCode: 25\n" +
                                 "manufacturer: samsung"
                     )
                     Spacer(Modifier.height(12.dp))
@@ -1510,10 +1508,10 @@ fun SettingsScreen(
 @Composable
 fun AddAccountScreen(
     existingData: AppData,
-    directory: List<DirectoryPortal>,
     onSave: (Account, String) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -1521,18 +1519,6 @@ fun AddAccountScreen(
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val fieldShape = RoundedCornerShape(14.dp)
-
-    // Jika hanya ada satu kampus, langsung terisi otomatis
-    LaunchedEffect(directory) {
-        if (host.isEmpty() && directory.size == 1) {
-            host = directory[0].host
-            val defaultName = directory[0].name
-            val nameTaken = existingData.accounts.any {
-                it.name.trim().equals(defaultName.trim(), ignoreCase = true)
-            }
-            if (name.isBlank() && !nameTaken) name = defaultName
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -1557,18 +1543,29 @@ fun AddAccountScreen(
                 value = host,
                 onValueChange = { host = it },
                 label = { Text("Alamat login WiFi") },
+                placeholder = { Text("Contoh: portal.kampus.ac.id") },
                 supportingText = {
-                    Text("Terisi otomatis untuk WiFi kampus, bisa diubah manual.")
+                    Text("Masukkan host portal atau tempel link halaman login WiFi.")
                 },
                 singleLine = true,
                 shape = fieldShape,
                 modifier = Modifier.fillMaxWidth()
             )
+            TextButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, GUIDE_URL.toUri()))
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+            ) {
+                Text("Cara melihat alamat login WiFi →")
+            }
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Nama akun") },
-                supportingText = { Text("Contoh: WiFi Kampus") },
+                supportingText = { Text("Contoh: WiFi Gedung Kuliah") },
                 singleLine = true,
                 shape = fieldShape,
                 modifier = Modifier.fillMaxWidth()
