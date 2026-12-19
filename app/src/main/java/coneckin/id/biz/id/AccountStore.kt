@@ -23,6 +23,9 @@ class AccountStore(context: Context) {
 
     private val repository = AccountRepository(PrefsStore(prefs), CryptoManager)
 
+    val lastLoadFailed: Boolean
+        get() = repository.lastLoadFailed
+
     fun load(): AppData = repository.load()
 
     fun save(data: AppData) = repository.save(data)

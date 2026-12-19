@@ -1,6 +1,8 @@
 package coneckin.id.biz.id
 
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.AEADBadTagException
@@ -52,6 +54,26 @@ object BackupCrypto {
     private const val IV_BYTES = 12
     private const val KEY_BITS = 256
     private const val TAG_BITS = 128
+
+    /**
+     * Membaca stream UTF-8 dengan batas ukuran ketat untuk mencegah OutOfMemoryError
+     * ketika pengguna memilih berkas berukuran besar di pemilih dokumen.
+     * Mengembalikan null bila ukuran melebihi [maxBytes].
+     */
+    fun readBoundedUtf8(input: InputStream, maxBytes: Int = MAX_BACKUP_BYTES): String? {
+        require(maxBytes > 0) { "Batas ukuran baca harus positif" }
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
 
     fun checkPassphrase(passphrase: String, confirm: String): BackupPassphraseCheck {
         if (passphrase.isEmpty()) return BackupPassphraseCheck.Empty

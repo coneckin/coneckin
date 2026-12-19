@@ -1,6 +1,7 @@
 package coneckin.id.biz.id
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,5 +65,47 @@ class PortalSelectionTest {
     fun hostMatchIsExactNotSubstring() {
         val d = data("1", Portal("a.com", "1"))
         assertTrue(pickPortal(d, "x.a.com") is PortalPick.Unknown)
+    }
+
+    @Test
+    fun resolvePortalLoginUrl_preservesHttpsAndRejectsMismatchedOrNonHttpSchemes() {
+        assertEquals(
+            "https://ypbpi.hotspot/login?dst=abc",
+            resolvePortalLoginUrl("https://ypbpi.hotspot/login?dst=abc", "ypbpi.hotspot")
+        )
+        assertEquals(
+            "http://ypbpi.hotspot/auth",
+            resolvePortalLoginUrl("http://ypbpi.hotspot/auth", "ypbpi.hotspot")
+        )
+        assertEquals(
+            "http://ypbpi.hotspot/login",
+            resolvePortalLoginUrl("https://evil.example/login", "ypbpi.hotspot")
+        )
+        assertEquals(
+            "http://ypbpi.hotspot/login",
+            resolvePortalLoginUrl("javascript:alert(1)", "ypbpi.hotspot")
+        )
+        assertEquals(
+            "http://ypbpi.hotspot/login",
+            resolvePortalLoginUrl(null, "ypbpi.hotspot")
+        )
+    }
+
+    @Test
+    fun isAllowedFormTarget_blocksCrossOriginAndAllowsSameHostActions() {
+        val page = "https://ypbpi.hotspot/login"
+        assertTrue(isAllowedFormTarget(page, null, "ypbpi.hotspot"))
+        assertTrue(isAllowedFormTarget(page, "", "ypbpi.hotspot"))
+        assertTrue(isAllowedFormTarget(page, "#", "ypbpi.hotspot"))
+        assertTrue(isAllowedFormTarget(page, "/do-login", "ypbpi.hotspot"))
+        assertTrue(isAllowedFormTarget(page, "https://ypbpi.hotspot/auth", "ypbpi.hotspot"))
+        assertTrue(isAllowedFormTarget(page, "http://YPBPI.hotspot/login", "ypbpi.hotspot"))
+        assertTrue(isAllowedFormTarget(page, "javascript:void(0)", "ypbpi.hotspot"))
+
+        assertFalse(isAllowedFormTarget(page, "https://evil.example/steal", "ypbpi.hotspot"))
+        assertFalse(isAllowedFormTarget(page, "//evil.example/steal", "ypbpi.hotspot"))
+        assertFalse(isAllowedFormTarget(page, "ftp://ypbpi.hotspot/login", "ypbpi.hotspot"))
+        assertFalse(isAllowedFormTarget("https://evil.example/login", "/login", "ypbpi.hotspot"))
+        assertFalse(isAllowedFormTarget("file:///android_asset/a.html", "/login", "ypbpi.hotspot"))
     }
 }

@@ -131,4 +131,12 @@ class AppPinTest {
         assertEquals(0, manager.remainingLockSeconds())
         assertEquals(PinCheck.Success, manager.verifyPin("1234"))
     }
+
+    @Test
+    fun verifyPin_rejectsOutOfRangePbkdf2Iterations() {
+        val store = FakePinStore()
+        store.putString(PinManager.KEY_PIN_HASH, "pbkdf2:99999999:AAAAAAAAAAAAAAAAAAAAAA==:AAAAAAAAAAAAAAAAAAAAAA==")
+        val manager = PinManager(store)
+        assertEquals(PinCheck.WrongPin, manager.verifyPin("1234"))
+    }
 }

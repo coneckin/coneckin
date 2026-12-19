@@ -13,8 +13,11 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -30,6 +33,7 @@ object PortalMonitor {
     private const val NOTIFICATION_ID = 2001
     private const val REQUEST_CODE_CALLBACK = 2101
     private const val REQUEST_CODE_LOGIN = 2102
+    private const val TAG = "PortalMonitor"
     private const val PROBE_URL = "http://connectivitycheck.gstatic.com/generate_204"
 
     private val probeExecutor = Executors.newSingleThreadExecutor()
@@ -41,7 +45,7 @@ object PortalMonitor {
 
     fun isEnabled(context: Context): Boolean = stateStore(context).isEnabled()
 
-    fun hasNotificationPermission(context: Context): Boolean {
+    fun hasRuntimeNotificationPermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ContextCompat.checkSelfPermission(
             context,
@@ -49,15 +53,44 @@ object PortalMonitor {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun setEnabled(context: Context, enabled: Boolean) {
+    fun hasNotificationPermission(context: Context): Boolean {
+        if (!hasRuntimeNotificationPermission(context)) return false
+        val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
+            ?: return false
+        if (!nm.areNotificationsEnabled()) return false
+        val channel = nm.getNotificationChannel(CHANNEL_ID)
+        if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+            return false
+        }
+        return true
+    }
+
+    fun openNotificationSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }.onFailure {
+            val fallback = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                "package:${context.packageName}".toUri()
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
+    fun setEnabled(context: Context, enabled: Boolean): Boolean {
         val appCtx = context.applicationContext
-        stateStore(appCtx).setEnabled(enabled)
-        if (enabled) {
+        return if (enabled) {
             ensureChannel(appCtx)
-            registerCallback(appCtx)
+            val registered = registerCallback(appCtx)
+            stateStore(appCtx).setEnabled(registered)
+            registered
         } else {
+            stateStore(appCtx).setEnabled(false)
             unregisterCallback(appCtx)
             dismissNotification(appCtx)
+            true
         }
     }
 
@@ -146,15 +179,21 @@ object PortalMonitor {
         return PendingIntent.getBroadcast(context, REQUEST_CODE_CALLBACK, intent, flags)
     }
 
-    private fun registerCallback(context: Context) {
-        runCatching {
-            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+    private fun registerCallback(context: Context): Boolean = try {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        if (cm == null) {
+            false
+        } else {
             val request = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
                 .build()
             cm.registerNetworkCallback(request, callbackPendingIntent(context))
+            true
         }
+    } catch (e: Exception) {
+        Log.w(TAG, "Gagal mendaftarkan network callback: ${e.javaClass.simpleName}")
+        false
     }
 
     private fun unregisterCallback(context: Context) {

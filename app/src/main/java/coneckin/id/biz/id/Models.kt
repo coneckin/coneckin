@@ -181,29 +181,52 @@ fun AppData.findAccountConflict(
  * Akun yang namanya duplikat, isinya sama, atau username-nya sudah ada di portal
  * yang sama akan dilewati.
  */
+/**
+ * Daftar domain portal valid (sudah dinormalisasi) yang terkait dengan akun valid
+ * di dalam data impor, untuk ditampilkan sebelum pengguna menyetujui impor.
+ */
+fun AppData.validImportedHosts(): List<String> {
+    val validAccountIds = accounts
+        .filter { it.name.isNotBlank() && it.username.isNotBlank() && it.password.isNotEmpty() }
+        .map { it.id }
+        .toSet()
+    return portals
+        .filter { it.accountId in validAccountIds }
+        .mapNotNull { normalizeHost(it.host) }
+        .distinct()
+}
+
 fun AppData.mergeImported(imported: AppData): Pair<AppData, Int> {
     var current = this
     var addedCount = 0
 
     for (acc in imported.accounts) {
-        val accPortals = imported.portals.filter { it.accountId == acc.id }
-        val hostList = accPortals.map { it.host }
+        val cleanName = acc.name.trim()
+        val cleanUsername = acc.username.trim()
+        if (cleanName.isEmpty() || cleanUsername.isEmpty() || acc.password.isEmpty()) {
+            continue
+        }
 
-        if (current.findAccountConflict(acc.name, acc.username, acc.password, hostList) != null) {
+        val cleanHosts = imported.portals
+            .filter { it.accountId == acc.id }
+            .mapNotNull { normalizeHost(it.host) }
+            .distinct()
+        if (cleanHosts.isEmpty()) continue
+
+        if (current.findAccountConflict(cleanName, cleanUsername, acc.password, cleanHosts) != null) {
             continue
         }
 
         val existingPairs = current.accounts.flatMap { existing ->
             current.portals.filter { it.accountId == existing.id }
-                .map { existing.username to it.host }
+                .mapNotNull { p -> normalizeHost(p.host)?.let { existing.username.trim() to it } }
         }.toSet()
-        val allExist = accPortals.isNotEmpty() &&
-                accPortals.all { p -> (acc.username to p.host) in existingPairs }
+        val allExist = cleanHosts.all { host -> (cleanUsername to host) in existingPairs }
         if (allExist) continue
 
         val newId = java.util.UUID.randomUUID().toString()
-        val newAcc = acc.copy(id = newId)
-        val newPortals = accPortals.map { it.copy(accountId = newId) }
+        val newAcc = acc.copy(id = newId, name = cleanName, username = cleanUsername)
+        val newPortals = cleanHosts.map { Portal(it, newId) }
         current = current.copy(
             accounts = current.accounts + newAcc,
             portals = current.portals + newPortals

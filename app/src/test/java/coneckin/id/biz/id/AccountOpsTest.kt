@@ -233,4 +233,42 @@ class AccountOpsTest {
         assertEquals(3, merged.accounts.size)
         assertTrue(merged.accounts.any { it.name == "Baru" && it.username == "uc" })
     }
+
+    @Test
+    fun mergeImported_normalizesHostsAndRejectsInvalidAccountsOrPortals() {
+        val validUrlHost = Account("m1", "  Kampus Baru  ", "  u_baru  ", "p_baru")
+        val badHostOnly = Account("m2", "Rusak", "u_rusak", "p_rusak")
+        val blankPass = Account("m3", "Kosong", "u_kosong", "")
+        val imported = AppData(
+            accounts = listOf(validUrlHost, badHostOnly, blankPass),
+            portals = listOf(
+                Portal("HTTPS://Portal.Kampus.AC.ID/login?x=1", "m1"),
+                Portal("bad host with spaces", "m1"),
+                Portal("bad host", "m2"),
+                Portal("ok.hotspot", "m3"),
+                Portal("orphan.hotspot", "tidak-ada")
+            )
+        )
+
+        assertEquals(listOf("portal.kampus.ac.id"), imported.validImportedHosts())
+
+        val (merged, added) = base.mergeImported(imported)
+        assertEquals(1, added)
+        val addedAcc = merged.accounts.first { it.name == "Kampus Baru" }
+        assertEquals("u_baru", addedAcc.username)
+        val addedPortals = merged.portals.filter { it.accountId == addedAcc.id }.map { it.host }
+        assertEquals(listOf("portal.kampus.ac.id"), addedPortals)
+    }
+
+    @Test
+    fun mergeImported_skipsSameUsernameAndNormalizedHostEvenWithDifferentName() {
+        val dupPair = Account("m9", "Alias Lain", "ua", "password-berbeda")
+        val imported = AppData(
+            accounts = listOf(dupPair),
+            portals = listOf(Portal("HTTP://YPBPI.hotspot/login", "m9"))
+        )
+        val (merged, added) = base.mergeImported(imported)
+        assertEquals(0, added)
+        assertEquals(base.accounts.size, merged.accounts.size)
+    }
 }

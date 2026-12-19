@@ -61,9 +61,7 @@ class PortalLogin(private val context: Context) {
             }
             val host = portal.host
 
-            val loginUrl =
-                if (redirect != null && redirect.protocol == "http") redirect.toString()
-                else "http://$host/login"
+            val loginUrl = resolvePortalLoginUrl(redirect?.toString(), host)
 
             onStatus("Membuka halaman login...")
             val fill = fillAndSubmit(loginUrl, host, account)
@@ -153,12 +151,22 @@ class PortalLogin(private val context: Context) {
         wv.settings.allowContentAccess = false
 
         val loaded = CompletableDeferred<Boolean>()
+        var blockedMainRedirect = false
         wv.webViewClient = object : WebViewClient() {
-            // Blokir perpindahan ke alamat selain portal
+            // Blokir perpindahan ke alamat selain portal dan gagal cepat bila main frame dialihkan
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest
-            ): Boolean = request.url.host?.lowercase() != host
+            ): Boolean {
+                val reqScheme = request.url.scheme?.lowercase()
+                val reqHost = request.url.host?.lowercase()
+                val blocked = (reqScheme != "http" && reqScheme != "https") || reqHost != host
+                if (blocked && request.isForMainFrame) {
+                    blockedMainRedirect = true
+                    if (!loaded.isCompleted) loaded.complete(false)
+                }
+                return blocked
+            }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (!loaded.isCompleted) loaded.complete(true)
@@ -175,15 +183,21 @@ class PortalLogin(private val context: Context) {
 
         wv.loadUrl(url)
         val ok = withTimeoutOrNull(20_000L) { loaded.await() } ?: return "TIMEOUT"
+        if (blockedMainRedirect) return "HOST_MISMATCH"
         if (!ok) return "LOAD_FAILED"
 
-        // Isi kredensial hanya jika halaman benar-benar milik portal
-        val current = Uri.parse(wv.url ?: "").host?.lowercase()
-        if (current != host) return "HOST_MISMATCH"
+        // Isi kredensial hanya jika halaman benar-benar milik portal (skema & host cocok)
+        val currentUri = Uri.parse(wv.url ?: "")
+        val currentScheme = currentUri.scheme?.lowercase()
+        val currentHost = currentUri.host?.lowercase()
+        if ((currentScheme != "http" && currentScheme != "https") || currentHost != host) {
+            return "HOST_MISMATCH"
+        }
 
         val script = "($FILL_FN)(" +
                 JSONObject.quote(account.username) + "," +
-                JSONObject.quote(account.password) + ")"
+                JSONObject.quote(account.password) + "," +
+                JSONObject.quote(host) + ")"
         return wv.eval(script).trim('"')
     }
 
@@ -200,10 +214,32 @@ class PortalLogin(private val context: Context) {
 
         // Mengisi kolom username dan password, lalu menekan tombol Login.
         // Skrip portal sendiri (mis. hash CHAP) yang menangani pengiriman.
-        private const val FILL_FN = """function(u,p){
+        private const val FILL_FN = """function(u,p,expectedHost){
+  var host=(expectedHost||'').toLowerCase();
+  if((window.location.hostname||'').toLowerCase()!==host) return 'HOST_MISMATCH';
   var pw=document.querySelector('input[type=password]');
   if(!pw) return 'NO_PASSWORD_FIELD';
   var form=pw.form||document;
+  function isSafeTarget(raw){
+    if(!raw) return true;
+    var s=raw.trim();
+    if(!s||s.charAt(0)==='#') return true;
+    if(/^javascript:/i.test(s)) return true;
+    try{
+      var target=new URL(s,window.location.href);
+      var proto=(target.protocol||'').toLowerCase();
+      if(proto!=='http:'&&proto!=='https:') return false;
+      return (target.hostname||'').toLowerCase()===host;
+    }catch(e){
+      return false;
+    }
+  }
+  var formAction=(typeof form.getAttribute==='function')?form.getAttribute('action'):'';
+  if(!isSafeTarget(formAction)) return 'HOST_MISMATCH';
+  var btn=form.querySelector('input[type=submit],button[type=submit]')
+    ||form.querySelector('button');
+  var btnAction=(btn&&typeof btn.getAttribute==='function')?btn.getAttribute('formaction'):'';
+  if(!isSafeTarget(btnAction)) return 'HOST_MISMATCH';
   var inputs=Array.prototype.slice.call(form.querySelectorAll('input'));
   var user=form.querySelector('input[name=username]')
     ||form.querySelector('input[name=user]')
@@ -221,8 +257,6 @@ class PortalLogin(private val context: Context) {
   }
   setv(user,u);
   setv(pw,p);
-  var btn=form.querySelector('input[type=submit],button[type=submit]')
-    ||form.querySelector('button');
   if(btn){btn.click();return 'CLICKED';}
   if(form.requestSubmit){form.requestSubmit();return 'REQUESTED';}
   return 'NO_SUBMIT';
