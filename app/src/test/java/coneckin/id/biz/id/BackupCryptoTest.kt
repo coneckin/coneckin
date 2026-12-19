@@ -4,7 +4,9 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.util.Base64
 
 class BackupCryptoTest {
@@ -133,5 +135,17 @@ class BackupCryptoTest {
     @Test(expected = IllegalArgumentException::class)
     fun encrypt_rejectsTooLowIterations() {
         BackupCrypto.encrypt(sampleData(), "sandi123", iterations = 100)
+    }
+
+    @Test
+    fun readBoundedUtf8_enforcesStrictMaxBytesLimit() {
+        val small = ByteArrayInputStream("halo-coneckin".toByteArray(Charsets.UTF_8))
+        assertEquals("halo-coneckin", BackupCrypto.readBoundedUtf8(small, maxBytes = 64))
+
+        val exact = ByteArrayInputStream(ByteArray(32) { 'a'.code.toByte() })
+        assertEquals("a".repeat(32), BackupCrypto.readBoundedUtf8(exact, maxBytes = 32))
+
+        val oversized = ByteArrayInputStream(ByteArray(33) { 'b'.code.toByte() })
+        assertNull(BackupCrypto.readBoundedUtf8(oversized, maxBytes = 32))
     }
 }

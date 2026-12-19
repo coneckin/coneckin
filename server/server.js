@@ -74,7 +74,7 @@ const app = createApp({
 
 if (require.main === module) {
   process.on('unhandledRejection', (err) => {
-    console.error('Unhandled rejection:', err && err.message);
+    console.error('Unhandled rejection:', redact(err && err.message));
   });
 
   app.listen(PORT, BIND_IP, () => {

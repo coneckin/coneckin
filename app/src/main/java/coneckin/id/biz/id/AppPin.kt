@@ -97,7 +97,7 @@ class PinManager(
         val parts = stored.split(':')
         if (parts.size != 4 || parts[0] != PREFIX) return false
         val iterations = parts[1].toIntOrNull() ?: return false
-        if (iterations <= 0) return false
+        if (iterations !in 1..MAX_VERIFY_ITERATIONS) return false
         val salt = runCatching { Base64.getDecoder().decode(parts[2]) }.getOrNull() ?: return false
         val expected = runCatching { Base64.getDecoder().decode(parts[3]) }.getOrNull() ?: return false
         val actual = pbkdf2(pin, salt, iterations)
@@ -127,6 +127,7 @@ class PinManager(
         const val LOCKOUT_MS = 30_000L
         private const val PREFIX = "pbkdf2"
         private const val ITERATIONS = 100_000
+        private const val MAX_VERIFY_ITERATIONS = 1_000_000
         private const val SALT_BYTES = 16
         private const val KEY_BITS = 256
     }

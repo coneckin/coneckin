@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -95,12 +96,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        autoLogin = intent?.getBooleanExtra(EXTRA_AUTO_LOGIN, false) == true
+        autoLogin = savedInstanceState == null &&
+            intent?.getBooleanExtra(EXTRA_AUTO_LOGIN, false) == true
+        if (autoLogin) intent?.removeExtra(EXTRA_AUTO_LOGIN)
         setContent {
             ConeckinTheme {
                 ConeckinApp(
                     autoLogin = autoLogin,
-                    onAutoLoginHandled = { autoLogin = false }
+                    onAutoLoginHandled = {
+                        autoLogin = false
+                        intent?.removeExtra(EXTRA_AUTO_LOGIN)
+                    }
                 )
             }
         }
@@ -109,7 +115,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_AUTO_LOGIN, false)) autoLogin = true
+        if (intent.getBooleanExtra(EXTRA_AUTO_LOGIN, false)) {
+            intent.removeExtra(EXTRA_AUTO_LOGIN)
+            autoLogin = true
+        }
     }
 
     companion object {
@@ -137,6 +146,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     var data by remember { mutableStateOf(store.load()) }
+    var loadFailed by remember { mutableStateOf(store.lastLoadFailed) }
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
     var editingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var manualHost by rememberSaveable { mutableStateOf("") }
@@ -156,12 +166,13 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            PortalMonitor.setEnabled(context, true)
-            portalNotifyEnabled = true
+        if (granted && PortalMonitor.hasNotificationPermission(context)) {
+            val registered = PortalMonitor.setEnabled(context, true)
+            portalNotifyEnabled = registered
             Toast.makeText(
                 context,
-                "Deteksi portal otomatis diaktifkan.",
+                if (registered) "Deteksi portal otomatis diaktifkan."
+                else "Gagal mendaftarkan pemantauan portal. Coba lagi nanti.",
                 Toast.LENGTH_SHORT
             ).show()
         } else {
@@ -192,6 +203,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     var deviceSecure by remember { mutableStateOf(AppLock.isDeviceSecure(context)) }
+    var sessionVerified by remember { mutableStateOf(false) }
     val currentUpdateState by rememberUpdatedState(updateState)
 
     fun startInAppUpdate() {
@@ -213,7 +225,9 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
+            if (event == Lifecycle.Event.ON_STOP) {
+                sessionVerified = false
+            } else if (event == Lifecycle.Event.ON_RESUME) {
                 deviceSecure = AppLock.isDeviceSecure(context)
                 portalNotifyEnabled = PortalMonitor.isEnabled(context) &&
                     PortalMonitor.hasNotificationPermission(context)
@@ -242,15 +256,17 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     fun persist(newData: AppData) {
         store.save(newData)
         data = newData
+        loadFailed = false
     }
 
     // ── Export / Import ──────────────────────────────────────────────
     var pendingImport by remember { mutableStateOf<AppData?>(null) }
+    var pendingImportIsPlaintext by remember { mutableStateOf(false) }
     var showExportPassphrase by remember { mutableStateOf(false) }
-    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var pendingExportCiphertext by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingExportCount by rememberSaveable { mutableIntStateOf(0) }
     var pendingEncryptedBackup by remember { mutableStateOf<String?>(null) }
     var hasPin by remember { mutableStateOf(AppPin.hasPin(context)) }
-    var sessionVerified by rememberSaveable { mutableStateOf(false) }
     var pendingAuth by remember { mutableStateOf<PendingAuth?>(null) }
     var showPinSetup by remember { mutableStateOf(false) }
     var pinSetupDismissible by remember { mutableStateOf(false) }
@@ -259,15 +275,22 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        val passphrase = pendingExportPassphrase
-        pendingExportPassphrase = null
-        if (uri != null && passphrase != null) {
-            val snapshot = data
+        val encryptedJson = pendingExportCiphertext
+        val exportedCount = pendingExportCount
+        pendingExportCiphertext = null
+        pendingExportCount = 0
+        if (uri != null) {
+            if (encryptedJson == null) {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                Toast.makeText(
+                    context,
+                    "Sesi ekspor terputus. Silakan ulangi ekspor.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@rememberLauncherForActivityResult
+            }
             scope.launch {
                 try {
-                    val encryptedJson = withContext(Dispatchers.Default) {
-                        BackupCrypto.encrypt(snapshot, passphrase)
-                    }
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use {
                             it.write(encryptedJson.toByteArray(Charsets.UTF_8))
@@ -275,10 +298,11 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                     }
                     Toast.makeText(
                         context,
-                        "${snapshot.accounts.size} akun berhasil diekspor (terenkripsi)",
+                        "$exportedCount akun berhasil diekspor (terenkripsi)",
                         Toast.LENGTH_SHORT
                     ).show()
                 } catch (e: Exception) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
                     Toast.makeText(context, "Gagal menyimpan file cadangan.", Toast.LENGTH_SHORT)
                         .show()
                 }
@@ -294,25 +318,32 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                 try {
                     val raw = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use { input ->
-                            val bytes = input.readBytes()
-                            if (bytes.size > BackupCrypto.MAX_BACKUP_BYTES) {
-                                throw IllegalArgumentException("Ukuran file melebihi batas")
-                            }
-                            bytes.toString(Charsets.UTF_8)
-                        } ?: throw IllegalStateException("Tidak bisa membaca file")
+                            BackupCrypto.readBoundedUtf8(input)
+                        }
+                    }
+                    if (raw == null) {
+                        Toast.makeText(
+                            context,
+                            "Ukuran file cadangan melebihi batas (maks. 1 MB).",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        return@launch
                     }
                     when (val inspected = BackupCrypto.inspect(raw)) {
                         BackupInspectResult.Encrypted -> {
                             pendingEncryptedBackup = raw
                         }
                         is BackupInspectResult.Plaintext -> {
-                            if (inspected.data.accounts.isEmpty()) {
+                            if (inspected.data.accounts.isEmpty() ||
+                                inspected.data.validImportedHosts().isEmpty()
+                            ) {
                                 Toast.makeText(
                                     context,
-                                    "File tidak mengandung akun",
+                                    "File tidak mengandung akun atau alamat portal yang valid.",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else {
+                                pendingImportIsPlaintext = true
                                 pendingImport = inspected.data
                             }
                         }
@@ -468,6 +499,7 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     when (screen) {
         Screen.HOME -> HomeScreen(
             data = data,
+            loadFailed = loadFailed,
             busy = busy,
             status = status,
             statusTone = statusTone,
@@ -559,12 +591,27 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                 onTogglePortalNotify = { enable ->
                     if (enable) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            !PortalMonitor.hasNotificationPermission(context)
+                            !PortalMonitor.hasRuntimeNotificationPermission(context)
                         ) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else if (!PortalMonitor.hasNotificationPermission(context)) {
+                            portalNotifyEnabled = false
+                            Toast.makeText(
+                                context,
+                                "Notifikasi Coneckin dimatikan di pengaturan HP. Aktifkan dulu untuk melanjutkan.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            PortalMonitor.openNotificationSettings(context)
                         } else {
-                            PortalMonitor.setEnabled(context, true)
-                            portalNotifyEnabled = true
+                            val registered = PortalMonitor.setEnabled(context, true)
+                            portalNotifyEnabled = registered
+                            if (!registered) {
+                                Toast.makeText(
+                                    context,
+                                    "Gagal mendaftarkan pemantauan portal. Coba lagi nanti.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     } else {
                         PortalMonitor.setEnabled(context, false)
@@ -581,9 +628,10 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                     } else if (!PortalMonitor.showTestNotification(context, data)) {
                         Toast.makeText(
                             context,
-                            "Izin notifikasi belum aktif.",
+                            "Notifikasi Coneckin belum aktif di pengaturan HP.",
                             Toast.LENGTH_SHORT
                         ).show()
+                        PortalMonitor.openNotificationSettings(context)
                     }
                 },
                 reportEnabled = reportEnabled,
@@ -669,10 +717,12 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
     // Dialog kata sandi enkripsi saat ekspor cadangan
     if (showExportPassphrase) {
         BackupExportPassphraseDialog(
+            data = data,
             onDismiss = { showExportPassphrase = false },
-            onConfirm = { passphrase ->
+            onEncrypted = { encryptedJson, count ->
                 showExportPassphrase = false
-                pendingExportPassphrase = passphrase
+                pendingExportCiphertext = encryptedJson
+                pendingExportCount = count
                 val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
                 exportLauncher.launch("coneckin_backup_$dateStr.json")
             }
@@ -686,10 +736,14 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
             onDismiss = { pendingEncryptedBackup = null },
             onDecrypted = { imported ->
                 pendingEncryptedBackup = null
-                if (imported.accounts.isEmpty()) {
-                    Toast.makeText(context, "File tidak mengandung akun", Toast.LENGTH_SHORT)
-                        .show()
+                if (imported.accounts.isEmpty() || imported.validImportedHosts().isEmpty()) {
+                    Toast.makeText(
+                        context,
+                        "File tidak mengandung akun atau alamat portal yang valid.",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 } else {
+                    pendingImportIsPlaintext = false
                     pendingImport = imported
                 }
             },
@@ -701,22 +755,44 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
         )
     }
 
-    // Konfirmasi impor akun
+    // Konfirmasi impor akun (menampilkan domain portal & peringatan format plaintext lama)
     pendingImport?.let { imported ->
+        val importHosts = remember(imported) { imported.validImportedHosts() }
         AlertDialog(
-            onDismissRequest = { pendingImport = null },
+            onDismissRequest = {
+                pendingImport = null
+                pendingImportIsPlaintext = false
+            },
             title = { Text("Impor akun") },
             text = {
-                Text(
-                    "File berisi ${imported.accounts.size} akun. " +
-                            "Akun yang sudah ada (username dan portal sama) akan dilewati."
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "File berisi ${imported.accounts.size} akun. " +
+                                "Akun yang sudah ada atau tidak valid akan dilewati."
+                    )
+                    if (importHosts.isNotEmpty()) {
+                        Text(
+                            "Domain portal yang akan dipercaya: ${importHosts.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (pendingImportIsPlaintext) {
+                        Text(
+                            "Peringatan: File cadangan ini berformat lama (tidak terenkripsi). " +
+                                    "Lanjutkan hanya jika Anda mempercayai sumber file dan domain portal di atas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
                     val (merged, addedCount) = data.mergeImported(imported)
                     persist(merged)
                     pendingImport = null
+                    pendingImportIsPlaintext = false
                     Toast.makeText(
                         context,
                         "$addedCount akun baru ditambahkan",
@@ -729,7 +805,10 @@ fun ConeckinApp(autoLogin: Boolean, onAutoLoginHandled: () -> Unit) {
                 }) { Text("Impor") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingImport = null }) { Text("Batal") }
+                TextButton(onClick = {
+                    pendingImport = null
+                    pendingImportIsPlaintext = false
+                }) { Text("Batal") }
             }
         )
     }
@@ -992,6 +1071,7 @@ private fun InfoBanner(
 @Composable
 fun HomeScreen(
     data: AppData,
+    loadFailed: Boolean,
     busy: Boolean,
     status: String,
     statusTone: StatusTone,
@@ -1028,6 +1108,16 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (loadFailed) {
+                item {
+                    InfoBanner(
+                        "Data akun tersimpan tidak dapat didekripsi (misalnya karena kunci perangkat berubah). " +
+                                "Pulihkan dari file cadangan atau tambahkan akun kembali.",
+                        "Impor cadangan",
+                        onImport
+                    )
+                }
+            }
             if (updateText != null) {
                 item { InfoBanner(updateText, "Unduh pembaruan", onUpdate) }
             }
@@ -1468,7 +1558,7 @@ fun SettingsScreen(
             }
 
             Text(
-                "Username dan password disimpan aman hanya di HP ini, tidak pernah dikirim ke mana pun.",
+                "Username dan password disimpan terenkripsi di HP ini dan tidak pernah dikirim ke server Coneckin. Saat login, kredensial hanya dikirim ke portal WiFi yang Anda daftarkan.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1514,9 +1604,9 @@ fun AddAccountScreen(
     val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var host by rememberSaveable { mutableStateOf("") }
-    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val fieldShape = RoundedCornerShape(14.dp)
 
@@ -1654,11 +1744,11 @@ fun EditAccountScreen(
 ) {
     var name by rememberSaveable(account.id) { mutableStateOf(account.name) }
     var username by rememberSaveable(account.id) { mutableStateOf(account.username) }
-    var password by rememberSaveable(account.id) { mutableStateOf(account.password) }
+    var password by remember(account.id) { mutableStateOf(account.password) }
     var hostsText by rememberSaveable(account.id) {
         mutableStateOf(initialHosts.joinToString(", "))
     }
-    var showPassword by rememberSaveable(account.id) { mutableStateOf(false) }
+    var showPassword by remember(account.id) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val fieldShape = RoundedCornerShape(14.dp)
 
@@ -1936,18 +2026,21 @@ fun PinVerifyDialog(
 
 @Composable
 private fun BackupExportPassphraseDialog(
+    data: AppData,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onEncrypted: (encryptedJson: String, accountCount: Int) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var passphrase by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var showPassphrase by remember { mutableStateOf(false) }
     var showConfirm by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var encrypting by remember { mutableStateOf(false) }
     val fieldShape = RoundedCornerShape(14.dp)
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!encrypting) onDismiss() },
         title = { Text("Kata sandi cadangan") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1959,6 +2052,7 @@ private fun BackupExportPassphraseDialog(
                     value = passphrase,
                     onValueChange = { passphrase = it; error = "" },
                     label = { Text("Kata sandi (min. ${BackupCrypto.MIN_PASSPHRASE_LENGTH} karakter)") },
+                    enabled = !encrypting,
                     isError = error.isNotEmpty(),
                     singleLine = true,
                     visualTransformation = if (showPassphrase) {
@@ -1977,6 +2071,7 @@ private fun BackupExportPassphraseDialog(
                     value = confirm,
                     onValueChange = { confirm = it; error = "" },
                     label = { Text("Konfirmasi kata sandi") },
+                    enabled = !encrypting,
                     isError = error.isNotEmpty(),
                     singleLine = true,
                     visualTransformation = if (showConfirm) {
@@ -1991,24 +2086,46 @@ private fun BackupExportPassphraseDialog(
                     shape = fieldShape,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (encrypting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
                 if (error.isNotEmpty()) {
                     Text(error, color = MaterialTheme.colorScheme.error)
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                when (BackupCrypto.checkPassphrase(passphrase, confirm)) {
-                    BackupPassphraseCheck.Empty -> error = "Kata sandi tidak boleh kosong"
-                    BackupPassphraseCheck.TooShort ->
-                        error = "Kata sandi minimal ${BackupCrypto.MIN_PASSPHRASE_LENGTH} karakter"
-                    BackupPassphraseCheck.Mismatch -> error = "Kata sandi tidak cocok"
-                    BackupPassphraseCheck.Valid -> onConfirm(passphrase)
+            TextButton(
+                enabled = !encrypting,
+                onClick = {
+                    when (BackupCrypto.checkPassphrase(passphrase, confirm)) {
+                        BackupPassphraseCheck.Empty -> error = "Kata sandi tidak boleh kosong"
+                        BackupPassphraseCheck.TooShort ->
+                            error = "Kata sandi minimal ${BackupCrypto.MIN_PASSPHRASE_LENGTH} karakter"
+                        BackupPassphraseCheck.Mismatch -> error = "Kata sandi tidak cocok"
+                        BackupPassphraseCheck.Valid -> {
+                            val inputPass = passphrase
+                            val snapshot = data
+                            encrypting = true
+                            error = ""
+                            scope.launch {
+                                try {
+                                    val encryptedJson = withContext(Dispatchers.Default) {
+                                        BackupCrypto.encrypt(snapshot, inputPass)
+                                    }
+                                    onEncrypted(encryptedJson, snapshot.accounts.size)
+                                } catch (e: Exception) {
+                                    encrypting = false
+                                    error = "Gagal mengenkripsi cadangan."
+                                }
+                            }
+                        }
+                    }
                 }
-            }) { Text("Lanjut") }
+            ) { Text("Lanjut") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
+            TextButton(enabled = !encrypting, onClick = onDismiss) { Text("Batal") }
         }
     )
 }
